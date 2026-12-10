@@ -23,6 +23,7 @@ from hibob_advanced_mcp.config import (
     ENV_API_HOST,
     ENV_HIDE_PEOPLE_DATA,
     ENV_READ_ONLY,
+    ENV_RECORD_SCOPE,
     ENV_SERVICE_USER_ID,
     ENV_SERVICE_USER_TOKEN,
     load_settings,
@@ -48,6 +49,7 @@ def clean_env(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv(ENV_API_HOST, raising=False)
     monkeypatch.delenv(ENV_READ_ONLY, raising=False)
     monkeypatch.delenv(ENV_HIDE_PEOPLE_DATA, raising=False)
+    monkeypatch.delenv(ENV_RECORD_SCOPE, raising=False)
     client_module.reset_client()
     yield
     client_module.reset_client()
@@ -86,6 +88,7 @@ def server_factory(client: HiBobClient, recorded_sleeps: list[float]):
         read_only: bool = False,
         list_cache: NamedListCache | None = None,
         hide_people_data: bool = False,
+        record_scope: bool = False,
     ) -> FastMCP:
         mcp = FastMCP("hibob_advanced_mcp_test")
         register_workforce_planning_tools(
@@ -93,6 +96,7 @@ def server_factory(client: HiBobClient, recorded_sleeps: list[float]):
             read_only=read_only,
             client_factory=lambda: client,
             list_cache=list_cache,
+            record_scope=record_scope,
         )
         register_tasks_tools(mcp, read_only=read_only, client_factory=lambda: client)
         register_employee_tools(
