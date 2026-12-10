@@ -37,6 +37,7 @@ Read-only workforce planning use still needs the same workforce planning grant. 
 | `HIBOB_API_HOST` | no | Defaults to production (`api.hibob.com`). Set `api.sandbox.hibob.com` for HiBob's sandbox. A pasted URL such as `https://api.sandbox.hibob.com/v1` is accepted; only the hostname is used. |
 | `HIBOB_READ_ONLY` | no | `true`, `1`, `yes` or `on` registers only the twenty-five read tools; the fifteen write tools are not exposed at all. |
 | `HIBOB_HIDE_PEOPLE_DATA` | no | `true`, `1`, `yes` or `on` limits what the employee tools show from HiBob's people endpoints to name, work email, work phone and work site. See below. |
+| `HIBOB_RECORD_SCOPE` | no | `true`, `1`, `yes` or `on` adds a `scope` object to every position, opening, budget and cost record the workforce planning read tools return, so a caller can filter records by reporting line or department. Off by default. See below. |
 
 Standard proxy variables (`HTTPS_PROXY`, `ALL_PROXY`) are honoured. A SOCKS5 proxy needs the optional `socks` extra — see the install line below.
 
@@ -51,6 +52,46 @@ Finding a person by name still works with `HIBOB_HIDE_PEOPLE_DATA` on, so that `
 - Of the time off tools only `hibob_list_timeoff_policy_types` is registered: the rest show who is off, sickness included.
 
 Not covered: the workforce planning tools, tasks (`hibob_list_open_tasks`, `hibob_get_employee_tasks`) and reports. Reports can include any people field, so keep their separate HiBob permission off the service user if it must not reach that data. The lock limits what this server shows; the service user's HiBob permissions still decide what HiBob can return.
+
+### Record scope
+
+A caller that limits what each person may see (for example a result filter that keeps only the positions reporting to them, or only those in their department) has to decide record by record. HiBob's records do not carry what that needs: a position names only its direct manager's position, an opening names only its position, and a budget names nothing.
+
+With `HIBOB_RECORD_SCOPE` on, every record these tools return carries the same `scope` object, whichever tool returned it:
+
+```json
+"scope": {
+  "position_id": "4821",
+  "department": "Data",
+  "department_id": "12",
+  "manager_position_id": "4800",
+  "ancestor_position_ids": ["4800", "4711", "4001"],
+  "holder_employee_id": "3987598099261424086",
+  "ancestor_holder_employee_ids": ["3987598041094816210", "3987598000000000001"]
+}
+```
+
+`ancestor_position_ids` runs from the direct manager's position up to the top, so "does this record report to position X, directly or indirectly?" is `X in ancestor_position_ids`.
+
+A caller that knows only who is asking, by HiBob employee ID, does not need to find their position first: `ancestor_holder_employee_ids` is the same chain as the employees filling those positions, so "does this record report to me?" is `my_employee_id in ancestor_holder_employee_ids`, and "is this my own position?" is `holder_employee_id == my_employee_id`. A vacant position has no holder (`holder_employee_id` is `null`) and adds no one to its reports' chains; the chain carries on above it. One employee holding several positions appears once per position. For an opening, budget or cost record, `scope` describes the position it belongs to.
+
+| Tool | Where `scope` appears |
+| --- | --- |
+| `hibob_search_positions`, `hibob_get_position_costs` | on each entry, beside `values` |
+| `hibob_search_position_openings`, `hibob_get_openings_for_positions` | on each entry, for the opening's position |
+| `hibob_search_position_budgets` | on each entry, for the position that owns the budget |
+| `hibob_get_positions_under` | on `root`, on each of `positions`, and on each of `candidates` |
+
+`hibob_summarize_position_costs` returns totals and no records, so it has nothing to attach scope to.
+
+What to know when filtering on it:
+
+- `scope` is `null` when the record's position is not known (an opening whose position HiBob did not return, a budget no position references). Treat `null` as out of scope.
+- If the lookup itself fails, the records are still returned without a `scope` key and the result carries `scope_error`. Treat a record with no `scope` as out of scope.
+- Some results also name positions outside their record list (`root`, `candidates`, `counts_by_position`, `positions_without_budget`, `positions_not_found`, `resolved_positions`). A filter that hides records should handle those keys too.
+- The two searches add the field scope is looked up by (`/position/id`, `/positionOpening/positionId`) to the fields asked for, and the budget search looks up each budget's owner even when `include_position` is false.
+- It costs one more position scan, shared between calls for a minute. A position moved to another manager can therefore carry its old chain for up to a minute. `hibob_get_positions_under` reads scope from the scan it already makes.
+- `department` is HiBob's `/position/department`. A deployment that groups positions by some other field cannot filter on that field through `scope` yet.
 
 ## Running it
 

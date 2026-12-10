@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import date
 from typing import Annotated, Any, Literal
 
@@ -17,7 +17,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field
 
-from .cache import NamedListCache
+from .cache import CacheKey, NamedListCache
 from .client import HiBobClient, get_client
 from .costs import (
     BUDGET_ID_FIELD,
@@ -91,6 +91,15 @@ from .references import (
     refuse_existing_budget,
     single_match,
     split_references,
+)
+from .scope import (
+    POSITION_ID_FIELD,
+    SCOPE_FIELDS,
+    ScopeIndex,
+    attach_scope_by_position,
+    attach_scope_by_value,
+    attach_scope_to_shaped,
+    build_scope_index,
 )
 
 # Endpoint paths, relative to the versioned API base.
@@ -1173,12 +1182,49 @@ async def _costed_rows(
     return join_positions_to_budgets(position_rows, budget_rows)
 
 
+# The scope scan is kept for a minute rather than the named lists' five: it
+# feeds access decisions, so a position moved out of someone's reporting line
+# should stop carrying their ID quickly, while a burst of reads still shares
+# one scan.
+SCOPE_CACHE_TTL_SECONDS = 60.0
+SCOPE_CACHE_KEY: CacheKey = ("scope:positions", False)
+
+ScopeAttacher = Callable[[list[dict[str, Any]], ScopeIndex], list[dict[str, Any]]]
+
+
+async def _scope_index(client: HiBobClient, cache: NamedListCache) -> ScopeIndex:
+    """Every position's scope, from one scan of every position."""
+    cached = cache.get(SCOPE_CACHE_KEY)
+    if cached is not None:
+        return cached  # type: ignore[no-any-return]
+    payload = await client.search(
+        POSITION_SEARCH_PATH,
+        _search_body(list(SCOPE_FIELDS), [MATCH_ALL_POSITIONS_FILTER], True),
+    )
+    index = build_scope_index(_raw_rows(payload, "positionEntries"))
+    cache.set(SCOPE_CACHE_KEY, index)
+    return index
+
+
+def _scope_by_value(position_id_field: str) -> ScopeAttacher:
+    """An attacher reading the position ID from each entry's ``values``."""
+
+    def attach(
+        entries: list[dict[str, Any]], index: ScopeIndex
+    ) -> list[dict[str, Any]]:
+        return attach_scope_by_value(entries, index, position_id_field)
+
+    return attach
+
+
 def register_workforce_planning_tools(
     mcp: FastMCP,
     *,
     read_only: bool = False,
     client_factory: Any = get_client,
     list_cache: NamedListCache | None = None,
+    record_scope: bool = False,
+    scope_cache: NamedListCache | None = None,
 ) -> None:
     """Register workforce planning tools on ``mcp``.
 
@@ -1186,11 +1232,39 @@ def register_workforce_planning_tools(
     deployment can expose planning data without any ability to change it.
     Named lists are cached in ``list_cache`` (a fresh five-minute cache by
     default) across the form and named-list tools.
+
+    When ``record_scope`` is true every position, opening, budget and cost
+    record a read tool returns also carries ``scope``: its position's ID and
+    department and the IDs of the positions above it (see scope.py). It costs
+    one more position scan, kept in ``scope_cache`` for a minute.
     """
     cache = list_cache if list_cache is not None else NamedListCache()
+    scopes = (
+        scope_cache
+        if scope_cache is not None
+        else NamedListCache(ttl_seconds=SCOPE_CACHE_TTL_SECONDS)
+    )
 
     def client() -> HiBobClient:
         return client_factory()
+
+    async def add_scope(
+        result: dict[str, Any], key: str, attach: ScopeAttacher
+    ) -> None:
+        """Attach ``scope`` to the records under ``result[key]``, in place.
+
+        If the scan fails the records are still returned, without ``scope``
+        and with "scope_error" saying why: a caller filtering on scope must
+        treat a record that has none as out of scope.
+        """
+        if not record_scope or not result.get(key):
+            return
+        try:
+            index = await _scope_index(client(), scopes)
+        except Exception as exc:
+            result["scope_error"] = format_exception(exc).removeprefix("Error: ")
+            return
+        result[key] = attach(result[key], index)
 
     # ------------------------------------------------------------------
     # Read tools
@@ -1769,6 +1843,9 @@ def register_workforce_planning_tools(
         try:
             query_text = (query or "").strip()
             search_fields = list(fields)
+            if record_scope and POSITION_ID_FIELD not in search_fields:
+                # Scope is looked up by position ID, so it is always fetched.
+                search_fields.insert(0, POSITION_ID_FIELD)
             if query_text:
                 for field_id in POSITION_QUERY_FIELDS:
                     if field_id not in search_fields:
@@ -1802,6 +1879,7 @@ def register_workforce_planning_tools(
                         "No position matches every word of the query. Nearest by "
                         "word overlap: " + "; ".join(near_misses)
                     )
+            await add_scope(result, "entries", _scope_by_value(POSITION_ID_FIELD))
             return _dump(result)
         except Exception as exc:
             return format_exception(exc)
@@ -1882,15 +1960,25 @@ def register_workforce_planning_tools(
         Rate limit: 100 requests/minute.
         """
         try:
+            search_fields = list(fields)
+            if record_scope and OPENING_POSITION_ID_FIELD not in search_fields:
+                # An opening's scope is its position's, so that is fetched.
+                search_fields.insert(0, OPENING_POSITION_ID_FIELD)
             body = _search_body(
-                fields, filters or [MATCH_ALL_OPENINGS_FILTER], include_human_readable
+                search_fields,
+                filters or [MATCH_ALL_OPENINGS_FILTER],
+                include_human_readable,
             )
             pagination: dict[str, Any] = {"limit": limit}
             if cursor:
                 pagination["cursor"] = cursor
             body["pagination"] = pagination
             payload = await client().search(OPENING_SEARCH_PATH, body)
-            return _dump(_paged_search_result(payload, "positionOpeningEntries"))
+            result = _paged_search_result(payload, "positionOpeningEntries")
+            await add_scope(
+                result, "entries", _scope_by_value(OPENING_POSITION_ID_FIELD)
+            )
+            return _dump(result)
         except Exception as exc:
             return format_exception(exc)
 
@@ -2000,6 +2088,9 @@ def register_workforce_planning_tools(
                     "last page, so some openings may be missing. Narrow the scan "
                     "with 'statuses'."
                 )
+            await add_scope(
+                result, "entries", _scope_by_value(OPENING_POSITION_ID_FIELD)
+            )
             return _dump(result)
         except Exception as exc:
             return format_exception(exc)
@@ -2106,6 +2197,10 @@ def register_workforce_planning_tools(
                 payload = payload.get("values")
             rows = payload if isinstance(payload, list) else []
             positions = [shape_position(row) for row in rows if isinstance(row, dict)]
+            if record_scope:
+                # This scan already holds every position, so scope comes from
+                # it rather than from a second one.
+                positions = attach_scope_to_shaped(positions, build_scope_index(rows))
             if employee_ids:
                 wanted = set(employee_ids)
                 matches = [p for p in positions if p.get("holder_id") in wanted]
@@ -2267,7 +2362,7 @@ def register_workforce_planning_tools(
             body["pagination"] = pagination
             payload = await client().search(BUDGET_SEARCH_PATH, body)
             result = _paged_search_result(payload, "positionBudgetEntries")
-            if include_position and result["entries"]:
+            if (include_position or record_scope) and result["entries"]:
                 try:
                     index = await _position_index_by_budget(client())
                 except Exception as exc:
@@ -2278,6 +2373,9 @@ def register_workforce_planning_tools(
                     )
                 else:
                     result["entries"] = attach_positions(result["entries"], index)
+                    # A budget's scope is its owning position's, so it needs
+                    # the owner lookup above to have worked.
+                    await add_scope(result, "entries", attach_scope_by_position)
             return _dump(result)
         except Exception as exc:
             return format_exception(exc)
@@ -2350,6 +2448,7 @@ def register_workforce_planning_tools(
             }
             if resolved:
                 result["resolved_positions"] = resolved
+            await add_scope(result, "entries", _scope_by_value(POSITION_ID_FIELD))
             return _dump(result)
         except Exception as exc:
             return format_exception(exc)
