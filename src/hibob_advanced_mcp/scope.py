@@ -95,9 +95,7 @@ def build_scope_index(position_rows: list[dict[str, Any]]) -> ScopeIndex:
             ancestors.append(current)
             seen.add(current)
             current = managers.get(current)
-        ancestor_holders = [
-            holders[a] for a in ancestors if holders.get(a) is not None
-        ]
+        ancestor_holders = [holders[a] for a in ancestors if holders.get(a) is not None]
         department, department_id = departments[position_id]
         index[position_id] = {
             "position_id": position_id,
