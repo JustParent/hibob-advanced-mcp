@@ -39,6 +39,11 @@ def _position(
     }
     if manager is not None:
         row["/position/managerPositionId"] = {"value": manager, "humanReadable": "x"}
+    if position_id != 2:  # position 2 is vacant
+        row["/position/filledBy"] = {
+            "value": str(100 + position_id),
+            "humanReadable": f"Person {position_id}",
+        }
     if budget is not None:
         row["/position/budget"] = {"value": budget, "humanReadable": str(budget)}
     return row
@@ -59,6 +64,8 @@ SCOPE_4 = {
     "department_id": "dep-Data",
     "manager_position_id": "3",
     "ancestor_position_ids": ["3", "2", "1"],
+    "holder_employee_id": "104",
+    "ancestor_holder_employee_ids": ["103", "101"],
 }
 SCOPE_5 = {
     "position_id": "5",
@@ -66,6 +73,8 @@ SCOPE_5 = {
     "department_id": "dep-Sales",
     "manager_position_id": "1",
     "ancestor_position_ids": ["1"],
+    "holder_employee_id": "105",
+    "ancestor_holder_employee_ids": ["101"],
 }
 
 

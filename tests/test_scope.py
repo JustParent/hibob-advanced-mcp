@@ -25,6 +25,8 @@ def _row(
     }
     if manager is not None:
         row["/position/managerPositionId"] = {"value": manager, "humanReadable": "x"}
+    if position_id != 2:  # position 2 is vacant
+        row["/position/filledBy"] = {"value": str(100 + position_id)}
     return row
 
 
@@ -45,7 +47,15 @@ def test_ancestors_run_from_the_direct_manager_to_the_top() -> None:
         "department_id": "dep-Data",
         "manager_position_id": "3",
         "ancestor_position_ids": ["3", "2", "1"],
+        "holder_employee_id": "104",
+        # Position 2 is vacant, so it adds no one and the chain goes on.
+        "ancestor_holder_employee_ids": ["103", "101"],
     }
+
+
+def test_a_vacant_position_has_no_holder() -> None:
+    assert INDEX["2"]["holder_employee_id"] is None
+    assert INDEX["3"]["ancestor_holder_employee_ids"] == ["101"]
 
 
 def test_a_position_with_no_manager_has_no_ancestors() -> None:

@@ -65,11 +65,15 @@ With `HIBOB_RECORD_SCOPE` on, every record these tools return carries the same `
   "department": "Data",
   "department_id": "12",
   "manager_position_id": "4800",
-  "ancestor_position_ids": ["4800", "4711", "4001"]
+  "ancestor_position_ids": ["4800", "4711", "4001"],
+  "holder_employee_id": "3987598099261424086",
+  "ancestor_holder_employee_ids": ["3987598041094816210", "3987598000000000001"]
 }
 ```
 
-`ancestor_position_ids` runs from the direct manager's position up to the top, so "does this record report to position X, directly or indirectly?" is `X in ancestor_position_ids`. For an opening, budget or cost record, `scope` describes the position it belongs to.
+`ancestor_position_ids` runs from the direct manager's position up to the top, so "does this record report to position X, directly or indirectly?" is `X in ancestor_position_ids`.
+
+A caller that knows only who is asking, by HiBob employee ID, does not need to find their position first: `ancestor_holder_employee_ids` is the same chain as the employees filling those positions, so "does this record report to me?" is `my_employee_id in ancestor_holder_employee_ids`, and "is this my own position?" is `holder_employee_id == my_employee_id`. A vacant position has no holder (`holder_employee_id` is `null`) and adds no one to its reports' chains; the chain carries on above it. One employee holding several positions appears once per position. For an opening, budget or cost record, `scope` describes the position it belongs to.
 
 | Tool | Where `scope` appears |
 | --- | --- |

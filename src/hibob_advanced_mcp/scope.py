@@ -10,7 +10,13 @@ These pure functions turn one scan of every position into an index, and
 attach the same ``scope`` object to every record whichever tool returned it:
 
     {"position_id": "4", "department": "Data", "department_id": "1",
-     "manager_position_id": "2", "ancestor_position_ids": ["2", "1"]}
+     "manager_position_id": "2", "ancestor_position_ids": ["2", "1"],
+     "holder_employee_id": "77", "ancestor_holder_employee_ids": ["52", "9"]}
+
+``ancestor_holder_employee_ids`` is the same chain as employee IDs, so a caller
+that knows only who is asking (their HiBob employee ID) can test "does this
+report to me?" without first finding their position. A vacant position in the
+chain has no holder and is skipped; the chain continues above it.
 
 ``ancestor_position_ids`` runs from the direct manager's position up to the
 top. A record whose position is unknown gets ``None``, which is a real state
@@ -22,6 +28,7 @@ from __future__ import annotations
 from typing import Any
 
 from .envelopes import normalize_id
+from .hierarchy import POSITION_FILLED_BY_FIELD
 
 POSITION_ID_FIELD = "/position/id"
 POSITION_DEPARTMENT_FIELD = "/position/department"
@@ -32,6 +39,7 @@ SCOPE_FIELDS: tuple[str, ...] = (
     POSITION_ID_FIELD,
     POSITION_DEPARTMENT_FIELD,
     POSITION_MANAGER_FIELD,
+    POSITION_FILLED_BY_FIELD,
 )
 
 SCOPE_KEY = "scope"
@@ -62,6 +70,7 @@ def build_scope_index(position_rows: list[dict[str, Any]]) -> ScopeIndex:
     """
     managers: dict[str, str | None] = {}
     departments: dict[str, tuple[str | None, str | None]] = {}
+    holders: dict[str, str | None] = {}
     for row in position_rows:
         if not isinstance(row, dict):
             continue
@@ -69,6 +78,7 @@ def build_scope_index(position_rows: list[dict[str, Any]]) -> ScopeIndex:
         if position_id is None:
             continue
         managers[position_id] = _id_or_none(_cell(row, POSITION_MANAGER_FIELD)[0])
+        holders[position_id] = _id_or_none(_cell(row, POSITION_FILLED_BY_FIELD)[0])
         raw, label = _cell(row, POSITION_DEPARTMENT_FIELD)
         department_id = _id_or_none(raw)
         departments[position_id] = (
@@ -85,6 +95,9 @@ def build_scope_index(position_rows: list[dict[str, Any]]) -> ScopeIndex:
             ancestors.append(current)
             seen.add(current)
             current = managers.get(current)
+        ancestor_holders = [
+            holders[a] for a in ancestors if holders.get(a) is not None
+        ]
         department, department_id = departments[position_id]
         index[position_id] = {
             "position_id": position_id,
@@ -92,6 +105,8 @@ def build_scope_index(position_rows: list[dict[str, Any]]) -> ScopeIndex:
             "department_id": department_id,
             "manager_position_id": manager_id,
             "ancestor_position_ids": ancestors,
+            "holder_employee_id": holders[position_id],
+            "ancestor_holder_employee_ids": ancestor_holders,
         }
     return index
 
